@@ -639,6 +639,7 @@ fn spawn_import(
 	};
 
 	let mut local = None;
+	let ext = import.catalog_ext()?;
 
 	if let Some(format) = import.source.stdin_format() {
 		warn_if_missing_format(&name);
@@ -649,15 +650,17 @@ fn spawn_import(
 			program: Some(TsProgram::All),
 		}) = &import.source
 		{
+			anyhow::ensure!(ext.is_empty(), "--catalog-ext is not supported with ts");
 			let name = require_broadcast(name, "import ts --program all")?;
 			Publish::ts_programs(origin.clone(), name, config)
 		} else {
 			let broadcast = origin.create_broadcast(&name).context("failed to create broadcast")?;
-			Publish::new(broadcast, &format, config)?
+			Publish::new(broadcast, &format, config, ext)?
 		};
 		publish.announce()?;
 		local = Some(publish);
 	} else {
+		anyhow::ensure!(ext.is_empty(), "--catalog-ext only applies to the stdin containers");
 		match import.source {
 			ImportSource::Hls(hls) => {
 				warn_if_missing_format(&name);

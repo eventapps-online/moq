@@ -1,5 +1,6 @@
 use anyhow::Context;
 use hang::moq_net;
+use moq_mux::catalog::hang::Extra;
 use moq_mux::container::{flv, fmp4, ts};
 
 /// Container format read from stdin on the import (source) side.
@@ -137,13 +138,13 @@ enum PublishDecoder {
 		split: Box<moq_mux::codec::h264::Split>,
 		import: Box<moq_mux::codec::h264::Import>,
 	},
-	Fmp4(Box<fmp4::Import>),
+	Fmp4(Box<fmp4::Import<Extra>>),
 	// TS carries undecoded elementary streams (SCTE-35, teletext, DVB AC-3, ...)
 	// verbatim, so it uses the `mpegts` catalog extension rather than the media-only `()`.
 	Ts(Box<ts::Import<ts::Ext>>),
 	/// `import ts --program all`: one importer, broadcast, and catalog per program.
 	TsPrograms(Box<ts::Programs>),
-	Flv(Box<flv::Import>),
+	Flv(Box<flv::Import<Extra>>),
 }
 
 impl PublishDecoder {
@@ -216,7 +217,7 @@ fn suggest_program(err: anyhow::Error) -> anyhow::Error {
 
 /// The catalog a stdin decoder publishes into. TS carries the `mpegts` extension.
 enum PublishCatalog {
-	Media(moq_mux::catalog::Producer),
+	Media(moq_mux::catalog::Producer<Extra>),
 	Ts(moq_mux::catalog::Producer<ts::Ext>),
 	/// `import ts --program all`: each program's catalog, finished by [`ts::Programs::finish`].
 	TsPrograms,
@@ -293,13 +294,17 @@ impl Publish {
 	///
 	/// Stdin is a live feed with its own zero, so the container importers translate its
 	/// timestamps onto the broadcast clock the catalog advertises (`live`).
+	///
+	/// `ext` holds extra root sections (`--catalog-ext`) carried by every catalog publish.
 	pub fn new(
 		mut broadcast: moq_net::broadcast::Producer,
 		format: &PublishFormat,
 		config: moq_mux::catalog::Config,
+		ext: Extra,
 	) -> anyhow::Result<Self> {
-		// TS builds its `Ext` catalog instead of the shared `()` below.
+		// TS builds its `Ext` catalog instead of the shared `Extra` below.
 		if let PublishFormat::Ts { program } = *format {
+			anyhow::ensure!(ext.is_empty(), "--catalog-ext is not supported with ts");
 			let (ts, catalog) = ts_import(&mut broadcast, config, program)?;
 			return Ok(Self {
 				source: Source::Stream {
@@ -310,7 +315,9 @@ impl Publish {
 			});
 		}
 
-		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, config)?;
+		let mut root = moq_mux::catalog::hang::Catalog::<Extra>::default();
+		root.ext = ext;
+		let catalog = moq_mux::catalog::Producer::new(&mut broadcast, config.with_catalog(root))?;
 		let decoder = match format {
 			PublishFormat::Avc3 => {
 				let track = broadcast.unique_track(".avc3", catalog.track_info(hang::catalog::PRIORITY.video))?;
@@ -769,7 +776,13 @@ mod tests {
 		let broadcast = origin.create_broadcast("cli").unwrap();
 		broadcast.announce(Default::default()).unwrap();
 		settle().await;
-		let mut publish = Publish::new(broadcast, &PublishFormat::Ts { program: None }, Default::default()).unwrap();
+		let mut publish = Publish::new(
+			broadcast,
+			&PublishFormat::Ts { program: None },
+			Default::default(),
+			Default::default(),
+		)
+		.unwrap();
 		#[allow(irrefutable_let_patterns)]
 		let Source::Stream { decoder, .. } = &mut publish.source else {
 			panic!("expected a stream source");
@@ -850,7 +863,13 @@ mod tests {
 		let broadcast = moq_net::broadcast::Info::new().produce();
 		let consumer = broadcast.consume();
 		let config = moq_mux::catalog::Config::default().with_clock(clock);
-		let mut publish = Publish::new(broadcast, &PublishFormat::Ts { program: None }, config).unwrap();
+		let mut publish = Publish::new(
+			broadcast,
+			&PublishFormat::Ts { program: None },
+			config,
+			Default::default(),
+		)
+		.unwrap();
 		#[allow(irrefutable_let_patterns)]
 		let Source::Stream { decoder, .. } = &mut publish.source else {
 			panic!("expected a stream source");
@@ -895,7 +914,13 @@ mod tests {
 	async fn eof_finishes_the_catalog_with_its_renditions() {
 		let broadcast = moq_net::broadcast::Info::new().produce();
 		let consumer = broadcast.consume();
-		let publish = Publish::new(broadcast, &PublishFormat::Ts { program: None }, Default::default()).unwrap();
+		let publish = Publish::new(
+			broadcast,
+			&PublishFormat::Ts { program: None },
+			Default::default(),
+			Default::default(),
+		)
+		.unwrap();
 		let mut catalogs = hang::catalog::Catalog::<()>::subscribe(&consumer).await.unwrap();
 
 		#[allow(irrefutable_let_patterns)]
@@ -1018,7 +1043,13 @@ mod tests {
 	#[test]
 	fn a_multiplex_is_refused_with_the_programs_and_the_flag() {
 		let broadcast = moq_net::broadcast::Info::new().produce();
-		let mut publish = Publish::new(broadcast, &PublishFormat::Ts { program: None }, Default::default()).unwrap();
+		let mut publish = Publish::new(
+			broadcast,
+			&PublishFormat::Ts { program: None },
+			Default::default(),
+			Default::default(),
+		)
+		.unwrap();
 		#[allow(irrefutable_let_patterns)]
 		let Source::Stream { decoder, .. } = &mut publish.source else {
 			panic!("expected a stream source");

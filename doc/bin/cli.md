@@ -360,6 +360,13 @@ the exit code is that of the last end: 0 if the broadcast finished cleanly, 1 if
 it dropped or failed. The default is `0s`, which exits on the first end the same
 way. Only `ts` can mark the restart, so the other formats refuse `--linger`.
 
+## Catalog extensions
+
+`import --catalog-ext '{"myapp":{"delay":250}}'` (or `--catalog-ext-file`)
+adds application root sections to every published catalog. The value must be a
+JSON object and base sections (`video`, `audio`, ...) are refused at startup.
+Supported by the `fmp4`, `flv` and `avc3` stdin containers.
+
 ## Debugging
 
 `RUST_LOG=debug` prints the negotiated version and every subscription.
